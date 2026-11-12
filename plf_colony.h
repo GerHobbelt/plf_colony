@@ -978,16 +978,41 @@ private:
 			if PLF_CONSTEXPR (!std::is_trivially_destructible<element_type>::value)
 		#endif
 		{
-			while (it != end_iterator) destroy_element(it++.element_pointer);
+			if (it == end_iterator) return;
+
+			// The rest of it's group is destroyed via the skipfield, as range_assign() marks a group as having no erasures before calling this for the rest of that group:
+			if (it.group_pointer == end_iterator.group_pointer)
+			{
+				destroy_via_skipfield(it, end_iterator.element_pointer);
+				return;
+			}
+
+			destroy_via_skipfield(it, it.group_pointer->past_back());
+
+			// The remaining groups are destroyed a group at a time, so that groups without erasures are destroyed as plain arrays:
+			for (it.group_pointer = it.group_pointer->next_group; it.group_pointer != end_iterator.group_pointer; it.group_pointer = it.group_pointer->next_group)
+			{
+				it.set_to_first_element_in_group();
+				destroy_group(it, it.group_pointer->past_back());
+			}
+
+			it.set_to_first_element_in_group();
+
+			// The back group can be empty if an exception was thrown at its front during a fill or assign (see recover_from_partial_fill() and finish_range_assign()), and destroy_group() destroys at least one element:
+			if (it.element_pointer != end_iterator.element_pointer)
+			{
+				destroy_group(it, end_iterator.element_pointer);
+			}
 		}
 	}
 
 
 
+	// Destroys the non-erased elements in [current, end) of current's group, via the skipfield. The range must not be empty:
 	#ifdef PLF_CPP_20_SUPPORT
-		void destroy_group([[maybe_unused]] const_iterator current, [[maybe_unused]] const aligned_pointer_type end) PLF_NOEXCEPT
+		void destroy_via_skipfield([[maybe_unused]] const_iterator current, [[maybe_unused]] const aligned_pointer_type end) PLF_NOEXCEPT
 	#else
-		void destroy_group(const_iterator current, const aligned_pointer_type end) PLF_NOEXCEPT
+		void destroy_via_skipfield(const_iterator current, const aligned_pointer_type end) PLF_NOEXCEPT
 	#endif
 	{
 		#ifdef PLF_TYPE_TRAITS_SUPPORT
@@ -1000,6 +1025,33 @@ private:
 				current.element_pointer += static_cast<size_type>(*++current.skipfield_pointer) + 1u;
 				current.skipfield_pointer += *current.skipfield_pointer;
 			} while(current.element_pointer != end);
+		}
+	}
+
+
+
+	// Destroys the non-erased elements in [current, end) of current's group. The range must not be empty. A group without erasures is destroyed as a plain array:
+	#ifdef PLF_CPP_20_SUPPORT
+		void destroy_group([[maybe_unused]] const_iterator current, [[maybe_unused]] const aligned_pointer_type end) PLF_NOEXCEPT
+	#else
+		void destroy_group(const_iterator current, const aligned_pointer_type end) PLF_NOEXCEPT
+	#endif
+	{
+		#ifdef PLF_TYPE_TRAITS_SUPPORT
+			if PLF_CONSTEXPR (!std::is_trivially_destructible<element_type>::value)
+		#endif
+		{
+			if (current.group_pointer->no_erasures())
+			{
+				do // Avoid checking skipfield as there are no erased elements
+				{
+					destroy_element(current.element_pointer);
+				} while (++current.element_pointer != end);
+			}
+			else
+			{
+				destroy_via_skipfield(current, end);
+			}
 		}
 	}
 
@@ -1716,6 +1768,142 @@ private:
 		}
 
 		total_size += size;
+	}
+
+
+
+	// Overloads of range_fill for colony iterators, eg. in the copy constructor, which copy a source group at a time:
+	void range_fill(iterator &it, const skipfield_type size)
+	{
+		range_fill_from_colony(it, size);
+	}
+
+
+
+	void range_fill(const_iterator &it, const skipfield_type size)
+	{
+		range_fill_from_colony(it, size);
+	}
+
+
+
+	#ifdef PLF_COLONY_SCAN_WORDS
+		struct fill_constructor // Used by range_copy_from_colony() - copies each element visit() passes it to the end of the colony, until the fill ends
+		{
+			colony &destination;
+			const aligned_pointer_type fill_end;
+
+			fill_constructor(colony &store_destination, const aligned_pointer_type store_fill_end) PLF_NOEXCEPT:
+				destination(store_destination),
+				fill_end(store_fill_end)
+			{}
+
+			bool operator() (const element_type &element) const
+			{
+				PLF_CONSTRUCT(allocator_type, static_cast<allocator_type &>(destination), pointer_cast<pointer>(destination.end_iterator.element_pointer), element);
+				return ++destination.end_iterator.element_pointer != fill_end;
+			}
+		};
+	#endif
+
+
+
+	template <class colony_iterator_type>
+	void range_fill_from_colony(colony_iterator_type &it, const skipfield_type size)
+	{
+		#ifdef PLF_TYPE_TRAITS_SUPPORT
+			if PLF_CONSTEXPR (!std::is_nothrow_copy_constructible<element_type>::value) // Elements whose copy can throw, and move-only elements, are copied (or moved) one at a time by range_fill, with its try/catch. With more than one copy site, gcc does not inline eg. std::string's copy constructor, so copying a block at a time is slower for them
+			{
+				range_fill<colony_iterator_type>(it, size);
+			}
+			else
+			{
+				range_copy_from_colony(it, end_iterator.element_pointer + size);
+				total_size += size;
+			}
+		#else // Whether the copy can throw is not known, so recover as range_fill does
+			#ifdef PLF_EXCEPTIONS_SUPPORT
+				try
+				{
+					range_copy_from_colony(it, end_iterator.element_pointer + size);
+				}
+				catch (...) // end_iterator.element_pointer is the location of the element whose construction threw, as in range_fill
+				{
+					recover_from_partial_fill();
+					throw;
+				}
+			#else
+				range_copy_from_colony(it, end_iterator.element_pointer + size);
+			#endif
+
+			total_size += size;
+		#endif
+	}
+
+
+
+	template <class colony_iterator_type>
+	void range_copy_from_colony(colony_iterator_type &it, const aligned_pointer_type fill_end)
+	{
+		colony_iterator_type current = it; // A local copy, which can be kept in registers, as this function may not be inlined
+
+		do
+		{
+			if (current.group_pointer->no_erasures()) // Copy the run of elements up to the end of current's group, or of the fill, as a plain array
+			{
+				const aligned_pointer_type run_end = (fill_end - end_iterator.element_pointer < current.group_pointer->past_back() - current.element_pointer) ? fill_end : end_iterator.element_pointer + (current.group_pointer->past_back() - current.element_pointer);
+				const_pointer source = pointer_cast<const_pointer>(current.element_pointer);
+				const size_type run_length = static_cast<size_type>(run_end - end_iterator.element_pointer);
+
+				for (; end_iterator.element_pointer != run_end; ++end_iterator.element_pointer, ++source)
+				{
+					PLF_CONSTRUCT_ELEMENT(end_iterator.element_pointer, *source);
+				}
+
+				current.element_pointer += run_length - 1; // Then ++ moves current to the next element, as *current++ would have
+				current.skipfield_pointer += run_length - 1;
+				++current;
+			}
+			#ifdef PLF_COLONY_SCAN_WORDS
+				else if (static_cast<size_type>(current.group_pointer->size) * 16 >= static_cast<size_type>(current.group_pointer->capacity) * 15) // At most 1 in 16 elements erased: copy to the end of current's group, or of the fill, with visit(), which finds runs of non-erased elements several skipfield nodes at a time
+				{
+					const group_pointer_type source_group = current.group_pointer;
+					const colony_iterator_type group_end(source_group, source_group->past_back(), source_group->skipfield + source_group->capacity);
+					const colony_iterator_type stopped_at = colony_iterator_type::visit(current, group_end, fill_constructor(*this, fill_end)).first;
+
+					if (stopped_at == group_end)
+					{
+						current.group_pointer = source_group->next_group;
+						current.set_to_first_element_in_group();
+					}
+					else // The fill ended at stopped_at, which has been copied
+					{
+						current = stopped_at;
+						++current;
+					}
+				}
+			#endif
+			else // Copy via the skipfield to the end of current's group, or of the fill, then move to the next element as ++ does
+			{
+				const aligned_pointer_type group_end = current.group_pointer->past_back();
+
+				do
+				{
+					PLF_CONSTRUCT_ELEMENT(end_iterator.element_pointer, *pointer_cast<const_pointer>(current.element_pointer));
+					const skipfield_type skip = *(++current.skipfield_pointer);
+					current.element_pointer += static_cast<size_type>(skip) + 1u;
+					current.skipfield_pointer += skip;
+				} while (++end_iterator.element_pointer != fill_end && current.element_pointer != group_end);
+
+				if (current.element_pointer == group_end && current.group_pointer->next_group != NULL)
+				{
+					current.group_pointer = current.group_pointer->next_group;
+					current.set_to_first_element_in_group();
+				}
+			}
+		} while (end_iterator.element_pointer != fill_end);
+
+		it = current;
 	}
 
 
@@ -5490,6 +5678,24 @@ public:
 
 
 
+// Used by std::erase_if() overload below, to find the next element that matches the predicate with for_each_while:
+template<class element_type, class predicate_function>
+struct colony_not_predicate
+{
+	predicate_function &predicate;
+
+	explicit colony_not_predicate(predicate_function &store_predicate) PLF_NOEXCEPT :
+		predicate(store_predicate)
+	{}
+
+	bool operator() (const element_type &compare_value)
+	{
+		return !predicate(compare_value);
+	}
+};
+
+
+
 } // plf namespace
 
 
@@ -5513,32 +5719,39 @@ typename plf::colony<element_type, allocator_type>::size_type erase_if(plf::colo
 	typedef typename plf::colony<element_type, allocator_type> colony;
 	typedef typename colony::const_iterator 	const_iterator;
 	typedef typename colony::size_type 			size_type;
-	size_type count = 0;
+	size_type count = 0, non_matches = 0;
 	const const_iterator end = container.cend();
 
 	for (const_iterator current = container.cbegin(); current != end; ++current)
 	{
-		if (predicate(*current))
+		if (!predicate(*current))
 		{
-			const size_type original_count = ++count;
-			const_iterator last = current;
+			if (++non_matches != 32) continue;
 
-			while(++last != end && predicate(*last))
-			{
-				++count;
-			}
-
-			if (count != original_count)
-			{
-				current = container.erase(current, last); // optimised range-erase
-			}
-			else
-			{
-				current = container.erase(current);
-			}
-
-			if (last == end) break;
+			// Long gap between matches: find the next match with for_each_while, which skips non-matching elements faster than iterating. Short gaps are stepped over, as a call costs more than a few increments. The predicate has already been called for current, so the search starts after it. for_each_while is a friend of colony_iterator, found by argument-dependent lookup:
+			current = for_each_while(++current, end, plf::colony_not_predicate<element_type, predicate_function>(predicate)).first;
+			if (current == end) break;
 		}
+
+		non_matches = 0;
+		const size_type original_count = ++count;
+		const_iterator last = current;
+
+		while(++last != end && predicate(*last))
+		{
+			++count;
+		}
+
+		if (count != original_count)
+		{
+			current = container.erase(current, last); // optimised range-erase
+		}
+		else
+		{
+			current = container.erase(current);
+		}
+
+		if (last == end) break;
 	}
 
 	return count;
