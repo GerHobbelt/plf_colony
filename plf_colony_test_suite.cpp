@@ -995,12 +995,12 @@ bool block_boundary_fill_test(const int pattern)
 			}
 
 			destination.insert(firsts[range], lasts[range]);
-			std::vector<int> expected_after(7, -1), after = element_numbers(destination);
+			std::vector<int> expected_after(7, -1), after2 = element_numbers(destination);
 			expected_after.insert(expected_after.end(), expected_range.begin(), expected_range.end());
-			std::sort(after.begin(), after.end());
+			std::sort(after2.begin(), after2.end());
 			std::sort(expected_after.begin(), expected_after.end());
 
-			passed = passed && size_matches(range_constructed) && element_numbers(range_constructed) == expected_range && size_matches(empty_destination) && element_numbers(empty_destination) == expected_range && size_matches(destination) && after == expected_after;
+			passed = size_matches(range_constructed) && element_numbers(range_constructed) == expected_range && size_matches(empty_destination) && element_numbers(empty_destination) == expected_range && size_matches(destination) && after2 == expected_after;
 		}
 	}
 
@@ -2817,6 +2817,20 @@ int main()
 			colony<int> i_colony3(5000, 2, plf::limits(100, 250));
 
 			failpass("Fill construction test", i_colony3.size() == 5000);
+
+			{
+				// A string literal value is an array, so it must not be taken for the iterator type of a range overload:
+				colony<std::string> s_colony(3, "a");
+				colony<std::string> s_colony2(3, "b", plf::limits(3, 3));
+				colony<const char *> p_colony(4, "c");
+				const char *input[2] = {"d", "e"};
+				colony<std::string> r_colony(input, input + 2);
+
+				failpass("Fill construction from string literal test", s_colony.size() == 3 && std::count(s_colony.begin(), s_colony.end(), "a") == 3 && s_colony2.size() == 3 && p_colony.size() == 4 && r_colony.size() == 2 && *r_colony.begin() == "d");
+
+				s_colony.assign(4, "f");
+				failpass("Fill assign from string literal test", s_colony.size() == 4 && std::count(s_colony.begin(), s_colony.end(), "f") == 4);
+			}
 
 			i_colony2.insert(500000, 5);
 

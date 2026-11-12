@@ -702,7 +702,7 @@ public:
 	// Range constructors:
 
 	template<typename iterator_type>
-	colony(const typename plf::enable_if<!std::numeric_limits<iterator_type>::is_integer, iterator_type>::type &first, const iterator_type &last, const plf::limits block_limits, const allocator_type &alloc = allocator_type()):
+	colony(const typename plf::enable_if<!std::numeric_limits<iterator_type>::is_integer, iterator_type>::type first, const iterator_type last, const plf::limits block_limits, const allocator_type &alloc = allocator_type()):
 		allocator_type(alloc),
 		erasure_groups_head(NULL),
 		unused_groups_head(NULL),
@@ -722,7 +722,7 @@ public:
 
 
 	template<typename iterator_type>
-	colony(const typename plf::enable_if<!std::numeric_limits<iterator_type>::is_integer, iterator_type>::type &first, const iterator_type &last, const allocator_type &alloc = allocator_type()):
+	colony(const typename plf::enable_if<!std::numeric_limits<iterator_type>::is_integer, iterator_type>::type first, const iterator_type last, const allocator_type &alloc = allocator_type()):
 		allocator_type(alloc),
 		erasure_groups_head(NULL),
 		unused_groups_head(NULL),
@@ -955,7 +955,7 @@ private:
 
 
 	PLF_CONSTFUNC void destroy_element(
-	#ifdef PLF_CPP_20_SUPPORT
+	#ifdef PLF_CPP20_SUPPORT
 		[[maybe_unused]]
 	#endif
 		const aligned_pointer_type element) PLF_NOEXCEPT
@@ -969,7 +969,7 @@ private:
 
 
 	void destroy_remainder(
-	#ifdef PLF_CPP_20_SUPPORT
+	#ifdef PLF_CPP20_SUPPORT
 		[[maybe_unused]]
 	#endif
 		const_iterator it) PLF_NOEXCEPT
@@ -1009,7 +1009,7 @@ private:
 
 
 	// Destroys the non-erased elements in [current, end) of current's group, via the skipfield. The range must not be empty:
-	#ifdef PLF_CPP_20_SUPPORT
+	#ifdef PLF_CPP20_SUPPORT
 		void destroy_via_skipfield([[maybe_unused]] const_iterator current, [[maybe_unused]] const aligned_pointer_type end) PLF_NOEXCEPT
 	#else
 		void destroy_via_skipfield(const_iterator current, const aligned_pointer_type end) PLF_NOEXCEPT
@@ -1031,7 +1031,7 @@ private:
 
 
 	// Destroys the non-erased elements in [current, end) of current's group. The range must not be empty. A group without erasures is destroyed as a plain array:
-	#ifdef PLF_CPP_20_SUPPORT
+	#ifdef PLF_CPP20_SUPPORT
 		void destroy_group([[maybe_unused]] const_iterator current, [[maybe_unused]] const aligned_pointer_type end) PLF_NOEXCEPT
 	#else
 		void destroy_group(const_iterator current, const aligned_pointer_type end) PLF_NOEXCEPT
@@ -2962,7 +2962,7 @@ public:
 	// Range assign:
 
 	template <class iterator_type>
-	void assign(const typename plf::enable_if<!std::numeric_limits<iterator_type>::is_integer, iterator_type>::type &first, const iterator_type &last)
+	void assign(const typename plf::enable_if<!std::numeric_limits<iterator_type>::is_integer, iterator_type>::type first, const iterator_type last)
 	{
 		range_assign(first, static_cast<size_type>(std::distance(first, last)));
 	}
@@ -4572,11 +4572,20 @@ public:
 
 
 
-		// Applies f to the elements in [first, last), in order, until f returns false. Equivalent to: while (first != last && f(*first)) ++first; return std::make_pair(first, f);
+		// Applies f to the elements in [first, last), in order, until f returns false.
 		// Faster than iterating, as runs of non-erased elements are found several skipfield nodes at a time. f must not insert into or erase from the colony.
 		template <class function_type>
-		friend std::pair<colony_iterator, function_type> for_each_while(const colony_iterator first, const colony_iterator last, function_type f)
+		friend std::pair<colony_iterator, function_type> for_each_while(colony_iterator first, const colony_iterator last, function_type f)
 		{
+			#ifdef PLF_CPP20_SUPPORT
+				if PLF_CONSTEVAL // As the visit function uses memcpy
+				{
+					while (first != last && f(*first)) ++first;
+					return std::make_pair<it_type, function_type>(std::move(first), std::move(f));
+				}
+				else
+			#endif
+
 			#ifdef PLF_MOVE_SEMANTICS_SUPPORT
 				return visit(first, last, std::move(f));
 			#else
@@ -4586,12 +4595,22 @@ public:
 
 
 
-		// Applies f to every element in [first, last), in order. Equivalent to: while (first != last) f(*first++); return f;
+		// Applies f to every element in [first, last), in order.
 		template <class function_type>
-		friend function_type for_each(const colony_iterator first, const colony_iterator last, function_type f)
+		friend function_type for_each(colony_iterator first, const colony_iterator last, function_type f)
 		{
-			visit(first, last, for_each_function<function_type>(f));
-			return f;
+			#ifdef PLF_CPP20_SUPPORT
+				if PLF_CONSTEVAL
+				{
+					while (first != last) f(*first++);
+					return f;
+				}
+				else
+			#endif
+			{
+				visit(first, last, for_each_function<function_type>(f));
+				return f;
+			}
 		}
 
 
