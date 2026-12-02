@@ -4530,6 +4530,7 @@ public:
 		};
 
 
+		
 		template<class binary_op>
 		struct accumulate_op_functor
 		{
@@ -4543,9 +4544,9 @@ public:
 
 		struct find_functor
 		{
-			 value_type value;
+			 const value_type value;
 			 explicit find_functor(value_type initial): value(PLF_MOVE_IF_CAN(initial)) {}
-			 bool operator()(const value_type &n) { return value != n; }
+			 bool operator()(const value_type &n) const PLF_NOEXCEPT { return value != n; }
 		};
 
 
@@ -4566,6 +4567,24 @@ public:
 			 binary_op operation;
 			 explicit find_if_not_functor(binary_op op): operation(PLF_MOVE_IF_CAN(op)) {}
 			 bool operator()(const value_type &n) { return operation(n); }
+		};
+
+
+
+		// Used by for_each, to call its function object by reference and always continue:
+		template <class function_type>
+		struct for_each_function
+		{
+			function_type &function;
+
+			explicit for_each_function(function_type &source) PLF_NOEXCEPT : function(source) {}
+
+			template <class visited_type>
+			bool operator () (visited_type &element)
+			{
+				function(element);
+				return true;
+			}
 		};
 
 
@@ -4622,7 +4641,7 @@ public:
 		// Applies f to the elements in [first, last), in order, until f returns false. Equivalent to: 'while (first != last && f(*first)) ++first; return std::make_pair<colony_iterator, function_type>(std::move(first), std::move(f));'
 		// Faster than iterating, as runs of non-erased elements are found several skipfield nodes at a time. f must not insert into or erase from the colony.
 		template <class function_type>
-		friend std::pair<colony_iterator, function_type> for_each_while(const colony_iterator first, const colony_iterator last, function_type f)
+		friend std::pair<colony_iterator, function_type> for_each_while(const colony_iterator &first, const colony_iterator &last, function_type f)
 		{
 			return visit(first, last, PLF_MOVE_IF_CAN(f));
 		}
@@ -4631,7 +4650,7 @@ public:
 
 		// Applies f to every element in [first, last), in order. Equivalent to: 'while (first != last) f(*first++); return f;'
 		template <class function_type>
-		friend function_type for_each(const colony_iterator first, const colony_iterator last, function_type f)
+		friend function_type for_each(const colony_iterator &first, const colony_iterator &last, function_type f)
 		{
 			visit(first, last, for_each_function<function_type>(f));
 			return f;
@@ -4639,7 +4658,7 @@ public:
 
 
 
-		friend value_type accumulate(const colony_iterator first, const colony_iterator last, value_type initial_value)
+		friend value_type accumulate(const colony_iterator &first, const colony_iterator &last, value_type initial_value)
 		{
 			return for_each(first, last, accumulate_functor(PLF_MOVE_IF_CAN(initial_value))).value;
 		}
@@ -4647,21 +4666,21 @@ public:
 
 
 		template<class binary_op>
-		friend value_type accumulate(const colony_iterator first, const colony_iterator last, value_type initial_value, binary_op operation)
+		friend value_type accumulate(const colony_iterator &first, const colony_iterator &last, value_type initial_value, binary_op operation)
 		{
 			return for_each(first, last, accumulate_op_functor<binary_op>(PLF_MOVE_IF_CAN(initial_value), PLF_MOVE_IF_CAN(operation))).value;
 		}
 
 
 
-		friend value_type reduce(const colony_iterator first, const colony_iterator last)
+		friend value_type reduce(const colony_iterator &first, const colony_iterator &last)
 		{
 			return accumulate(first, last, value_type());
 		}
 
 
 
-		friend value_type reduce(const colony_iterator first, const colony_iterator last, value_type initial_value)
+		friend value_type reduce(const colony_iterator &first, const colony_iterator &last, value_type initial_value)
 		{
 			return accumulate(first, last, PLF_MOVE_IF_CAN(initial_value));
 		}
@@ -4669,14 +4688,14 @@ public:
 
 
 		template<typename binary_op>
-		friend value_type reduce(const colony_iterator first, const colony_iterator last, value_type initial_value, binary_op operation)
+		friend value_type reduce(const colony_iterator &first, const colony_iterator &last, value_type initial_value, binary_op operation)
 		{
 			return accumulate(first, last, PLF_MOVE_IF_CAN(initial_value), PLF_MOVE_IF_CAN(operation));
 		}
 
 
 
-		friend colony_iterator find(const colony_iterator first, const colony_iterator last, value_type search_value)
+		friend colony_iterator find(const colony_iterator &first, const colony_iterator &last, value_type search_value)
 		{
 			return for_each_while(first, last, find_functor(PLF_MOVE_IF_CAN(search_value))).first;
 		}
@@ -4684,7 +4703,7 @@ public:
 
 
 		template <class binary_op>
-		friend colony_iterator find_if(const colony_iterator first, const colony_iterator last, binary_op operation)
+		friend colony_iterator find_if(const colony_iterator &first, const colony_iterator &last, binary_op operation)
 		{
 			return for_each_while(first, last, find_if_functor<binary_op>(PLF_MOVE_IF_CAN(operation))).first;
 		}
@@ -4692,7 +4711,7 @@ public:
 
 
 		template <class binary_op>
-		friend colony_iterator find_if_not(const colony_iterator first, const colony_iterator last, binary_op operation)
+		friend colony_iterator find_if_not(const colony_iterator &first, const colony_iterator &last, binary_op operation)
 		{
 			return for_each_while(first, last, find_if_not_functor<binary_op>(PLF_MOVE_IF_CAN(operation))).first;
 		}
@@ -4997,24 +5016,6 @@ public:
 
 
 
-		// Used by for_each, to call its function object by reference and always continue:
-		template <class function_type>
-		struct for_each_function
-		{
-			function_type &function;
-
-			explicit for_each_function(function_type &source) PLF_NOEXCEPT : function(source) {}
-
-			template <class visited_type>
-			bool operator () (visited_type &element)
-			{
-				function(element);
-				return true;
-			}
-		};
-
-
-
 		template <class function_type>
 		static std::pair<colony_iterator, function_type> visit_result(const colony_iterator it, function_type &f)
 		{
@@ -5037,7 +5038,7 @@ public:
 		// in a word is either non-erased or the start node of a skipblock, which holds the skipblock's length, so adding that node's value skips the whole skipblock.
 		// Other groups are visited via the skipfield as operator ++ does.
 		template <class function_type>
-		static std::pair<colony_iterator, function_type> visit(const colony_iterator first, const colony_iterator last, function_type f)
+		static std::pair<colony_iterator, function_type> visit(const colony_iterator &first, const colony_iterator &last, function_type f)
 		{
 			if (first == last)
 			#ifdef PLF_CPP20_SUPPORT

@@ -1124,15 +1124,18 @@ struct less_than_this
 {
 	const int comparitor;
 	explicit less_than_this(const unsigned int comp) PLF_NOEXCEPT: comparitor(comp) {}
-	bool operator() const PLF_NOEXCEPT (int num) { return num < comparitor; }
+	bool operator() (int num) const PLF_NOEXCEPT { return num < comparitor; }
 };
 
 
-struct is_fifty
+
+struct greater_than_this
 {
-	explicit is_fifty() {}
-	bool operator() const PLF_NOEXCEPT (int num) { return num == 50; }
+	const int comparitor;
+	explicit greater_than_this(const unsigned int comp) PLF_NOEXCEPT: comparitor(comp) {}
+	bool operator() (int num) const PLF_NOEXCEPT { return num > comparitor; }
 };
+
 
 
 
@@ -1838,11 +1841,11 @@ int main()
 
 			failpass("Erase alternating test", i_colony.size() == 250000);
 
-			found_item = find_if(i_colony.begin(), i_colony.end(), is_fifty());
-			failpass("find_if iterator test", *found_item == 50);
+			found_item = find_if(i_colony.begin(), i_colony.end(), greater_than_this(1000));
+			failpass("find_if iterator test", *found_item == 1001);
 
-			found_item = find_if_not(i_colony.begin(), i_colony.end(), less_than_this(568));
-			failpass("find_if_not iterator test", *found_item == 568);
+			found_item = find_if_not(i_colony.begin(), i_colony.end(), less_than_this(569));
+			failpass("find_if_not iterator test", *found_item == 569);
 
 
 
